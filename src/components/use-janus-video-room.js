@@ -108,23 +108,38 @@ export function useJanusVideoRoom({ server, roomId }) {
 
   let publishOwnFeed = React.useCallback((useAudio) => {
     if (!publisherHandle.current) return
+
+    let doSimulcast = false
+    let acodec = null
+    let vcodec = null
+    let doSvc = null
+
+    let tracks = []
+    if (useAudio) {
+      tracks.push({ type: 'audio', capture: true, recv: false })
+    }
+    tracks.push({ type: 'video', capture: true, recv: false,
+      // We may need to enable simulcast or SVC on the video track
+      simulcast: doSimulcast,
+      // We only support SVC for VP9 and (still WIP) AV1
+      svc: ((vcodec === 'vp9' || vcodec === 'av1') && doSvc) ? doSvc : null
+    })
+    //~ tracks.push({ type: 'data' })
+
     publisherHandle.current.createOffer({
-      tracks: [
-        { type: 'audio', capture: useAudio, recv: false },
-        { type: 'video', capture: true, recv: false, simulcast: false },
-      ],
+      tracks: tracks,
       success: (jsep) => {
-        let body = {
-          request: 'record',
-          // name: myname,
-          // is_private: private_recordings,
-          audiocodec: null,
-          videocodec: null,
-          videoprofile: null,
-          // opusred: true,
-          // textdata: false,
+        let publish = { request: 'configure', audio: useAudio, video: true }
+
+        if (acodec) {
+          publish['audiocodec'] = acodec
         }
-        publisherHandle.current.send({ message: body, jsep: jsep })
+
+        if (vcodec) {
+          publish['videocodec'] = vcodec
+        }
+
+        publisherHandle.current.send({ message: publish, jsep: jsep })
       },
       error: (error) => console.error('WebRTC error:', error),
     })

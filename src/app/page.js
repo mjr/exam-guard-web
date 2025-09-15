@@ -34,10 +34,13 @@ function ContainerRemoteFeed({ title, stream, muted = false }) {
 }
 
 export default function VideoRoom() {
-  let { janusStatus, isJoined, joinRoom, localStream, remoteStreams } = useJanusVideoRoom({
-    server: 'ws://localhost:8188',
-    roomId: 1234,
-  })
+  let {
+    janusStatus,
+    isJoined,
+    joinRoom,
+    localStream,
+    remoteStreams,
+  } = useJanusVideoRoom({ server: 'ws://localhost:8188', roomId: 1234 })
 
   let [username, setUsername] = React.useState('')
 
