@@ -4,9 +4,9 @@ import Janus from '#/lib/janus'
 
 import { useJanus } from './use-janus'
 
-export function useJanusVideoRoom({ server, roomId }) {
+export function useJanusVideoRoom({ server, roomId, token, joinAs = 'publisher', allowed = null, private_id = null, onData = () => {} }) {
   // 1. Get the base Janus instance from our generic hook
-  let { janus, status: janusStatus } = useJanus({ server })
+  let { janus, status: janusStatus } = useJanus({ server, token })
 
   // 2. State specific to the VideoRoom
   let [isJoined, setIsJoined] = React.useState(false)
@@ -16,27 +16,26 @@ export function useJanusVideoRoom({ server, roomId }) {
   let [remoteStreams, setRemoteStreams] = React.useState(new Map())
 
   // 3. Refs to hold plugin handles
-  let publisherHandle = React.useRef(null)
+  let pluginHandle = React.useRef(null)
   let subscriberHandles = React.useRef(new Map())
 
-  // --- Core Effect for Publisher ---
+  // --- Core Effect for Publisher/Subscriber ---
   React.useEffect(() => {
     if (janusStatus !== 'CONNECTED' || !janus) return
 
-    // Attach the publisher plugin
+    // Attach the plugin
     janus.attach({
       plugin: 'janus.plugin.videoroom',
-      opaqueId: `publisher-${Janus.randomString(12)}`,
+      opaqueId: `videoroom-${joinAs}-${Janus.randomString(12)}`,
       success: (handle) => {
-        publisherHandle.current = handle
+        pluginHandle.current = handle
       },
-      error: (error) => console.error('Error attaching publisher plugin...', error),
+      error: (error) => console.error(`Error attaching ${joinAs} plugin...`, error),
       onmessage: (msg, jsep) => {
         let event = msg.videoroom
         if (event === 'joined') {
           setMyId(msg.id)
           setIsJoined(true)
-          publishOwnFeed(true) // Automatically publish after joining
           if (msg.publishers) {
             setPublishers(msg.publishers.filter((p) => !p.dummy))
           }
@@ -56,7 +55,7 @@ export function useJanusVideoRoom({ server, roomId }) {
           }
         }
         if (jsep) {
-          publisherHandle.current.handleRemoteJsep({ jsep: jsep })
+          pluginHandle.current.handleRemoteJsep({ jsep: jsep })
         }
       },
       onlocaltrack: (track, on) => {
@@ -68,6 +67,12 @@ export function useJanusVideoRoom({ server, roomId }) {
           })
         }
       },
+      ondataopen: (label) => {
+        console.log("Data channel opened:", label)
+      },
+      ondata: (data) => {
+        onData(JSON.parse(data))
+      },
       oncleanup: () => {
         setIsJoined(false)
         setLocalStream(null)
@@ -76,15 +81,14 @@ export function useJanusVideoRoom({ server, roomId }) {
 
     // Cleanup on unmount
     return () => {
-      if (publisherHandle.current) publisherHandle.current.detach()
+      if (pluginHandle.current) pluginHandle.current.detach()
       subscriberHandles.current.forEach((handle) => handle.detach())
     }
-  }, [janus, janusStatus, roomId]) // Rerun if these change
+  }, [janus, janusStatus, roomId, joinAs, onData])
 
   // --- Effect for Handling Subscribers ---
 
   React.useEffect(() => {
-    // Subscribe to new publishers that we aren't already subscribed to
     publishers.forEach((publisher) => {
       if (!subscriberHandles.current.has(publisher.id)) {
         subscribeToFeed(publisher)
@@ -95,55 +99,63 @@ export function useJanusVideoRoom({ server, roomId }) {
   // --- Helper Functions (actions the component can trigger) ---
 
   let joinRoom = React.useCallback((username) => {
-    console.log('Joining room:', roomId, 'as', username)
-    if (!publisherHandle.current) return
+    if (!pluginHandle.current) return
     let joinRequest = {
       request: 'join',
       room: roomId,
-      ptype: 'publisher',
+      ptype: joinAs,
       display: username,
+      token: token,
+      data: true, // Enable data channel
     }
-    publisherHandle.current.send({ message: joinRequest })
-  }, [roomId])
+    if (allowed) {
+      joinRequest.allowed = allowed
+    }
+    if (private_id) {
+      joinRequest.private_id = private_id
+    }
+    pluginHandle.current.send({ message: joinRequest })
+  }, [roomId, joinAs, token, allowed, private_id])
 
-  let publishOwnFeed = React.useCallback((useAudio) => {
-    if (!publisherHandle.current) return
+  const publishFeed = React.useCallback((useAudio, allowed = []) => {
+    if (!pluginHandle.current) return;
 
-    let doSimulcast = false
-    let acodec = null
-    let vcodec = null
-    let doSvc = null
-
-    let tracks = []
+    let tracks = [
+        { type: 'data' }
+    ];
     if (useAudio) {
-      tracks.push({ type: 'audio', capture: true, recv: false })
+        tracks.push({ type: 'audio', capture: true, recv: false });
     }
-    tracks.push({ type: 'video', capture: true, recv: false,
-      // We may need to enable simulcast or SVC on the video track
-      simulcast: doSimulcast,
-      // We only support SVC for VP9 and (still WIP) AV1
-      svc: ((vcodec === 'vp9' || vcodec === 'av1') && doSvc) ? doSvc : null
-    })
-    //~ tracks.push({ type: 'data' })
+    tracks.push({ type: 'video', capture: true, recv: false });
 
-    publisherHandle.current.createOffer({
+    pluginHandle.current.createOffer({
       tracks: tracks,
       success: (jsep) => {
-        let publish = { request: 'configure', audio: useAudio, video: true }
-
-        if (acodec) {
-          publish['audiocodec'] = acodec
+        const body = { request: "publish", audio: useAudio, video: true, data: true };
+        if (allowed.length > 0) {
+          body.allowed = allowed;
         }
-
-        if (vcodec) {
-          publish['videocodec'] = vcodec
-        }
-
-        publisherHandle.current.send({ message: publish, jsep: jsep })
+        pluginHandle.current.send({ message: body, jsep: jsep });
       },
-      error: (error) => console.error('WebRTC error:', error),
-    })
-  }, [])
+      error: (error) => {
+        console.error("WebRTC error:", error);
+      },
+    });
+  }, []);
+
+  const unpublishFeed = React.useCallback(() => {
+    if (!pluginHandle.current) return;
+    pluginHandle.current.send({ message: { request: "unpublish" } });
+  }, []);
+
+  const sendData = React.useCallback((data) => {
+    if (!pluginHandle.current) return;
+    pluginHandle.current.data({
+      text: JSON.stringify(data),
+      error: (reason) => { alert(reason); },
+      success: () => {},
+    });
+  }, []);
 
   let subscribeToFeed = React.useCallback((publisher) => {
     if (!janus) return
@@ -154,7 +166,15 @@ export function useJanusVideoRoom({ server, roomId }) {
       success: (pluginHandle) => {
         handle = pluginHandle
         subscriberHandles.current.set(publisher.id, handle)
-        let subscribeRequest = { request: 'join', room: roomId, ptype: 'subscriber', feed: publisher.id }
+        let subscribeRequest = {
+          request: 'join',
+          room: roomId,
+          ptype: 'subscriber',
+          feed: publisher.id,
+          private_id: publisher.private_id,
+          token: token,
+          data: true,
+        }
         handle.send({ message: subscribeRequest })
       },
       error: (error) => console.error('Error attaching subscriber plugin...', error),
@@ -162,7 +182,7 @@ export function useJanusVideoRoom({ server, roomId }) {
         if (jsep) {
           handle.createAnswer({
             jsep: jsep,
-            media: { audioSend: false, videoSend: false },
+            media: { audioSend: false, videoSend: false, data: true },
             success: (answerJsep) => {
               handle.send({ message: { request: 'start', room: roomId }, jsep: answerJsep })
             },
@@ -170,19 +190,27 @@ export function useJanusVideoRoom({ server, roomId }) {
           })
         }
       },
+      ondataopen: (label) => {
+        console.log("Data channel opened for subscriber:", label)
+      },
+      ondata: (data) => {
+        onData(JSON.parse(data))
+      },
       onremotetrack: (track, mid, on) => {
         if (on) {
           setRemoteStreams(prev => {
             let newMap = new Map(prev)
             let stream = newMap.get(publisher.id)?.stream || new MediaStream()
             stream.addTrack(track)
-            newMap.set(publisher.id, { stream, display: publisher.display })
+            const display = publisher.display
+            const private_id = publisher.private_id
+            newMap.set(publisher.id, { stream, display, private_id })
             return newMap
           })
         }
       },
     })
-  }, [janus, roomId])
+  }, [janus, roomId, token, onData])
 
   // 4. Expose a clean API to the component
   return {
@@ -191,5 +219,8 @@ export function useJanusVideoRoom({ server, roomId }) {
     joinRoom,
     localStream,
     remoteStreams,
+    publishFeed,
+    unpublishFeed,
+    sendData,
   }
 }

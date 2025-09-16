@@ -2,7 +2,7 @@ import * as React from 'react'
 
 import Janus from '#/lib/janus'
 
-export function useJanus({ server = 'ws://localhost:8188', iceServers = null }) {
+export function useJanus({ server = 'ws://localhost:8188', iceServers = null, token = null }) {
   let [status, setStatus] = React.useState('IDLE')
   let janusRef = React.useRef(null)
 
@@ -22,6 +22,7 @@ export function useJanus({ server = 'ws://localhost:8188', iceServers = null }) 
     janusRef.current = new Janus({
       server: server,
       iceServers: iceServers,
+      token: token,
       success: function() {
         setStatus('CONNECTED')
       },
@@ -37,10 +38,12 @@ export function useJanus({ server = 'ws://localhost:8188', iceServers = null }) 
     })
 
     return () => {
-      janusRef.current.destroy()
-      janusRef.current = null
+      if (janusRef.current) {
+        janusRef.current.destroy()
+        janusRef.current = null
+      }
     }
-  }, [server, iceServers])
+  }, [server, iceServers, token])
 
   return { status, janus: janusRef.current }
 }
